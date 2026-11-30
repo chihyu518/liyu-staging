@@ -3334,6 +3334,15 @@ message.textContent =
   result.productName +
   '｜表單已清空，可以繼續新增下一件商品';
 
+// 新增成功後，自動刷新商品列表
+// 刷新失敗不影響已完成的商品新增結果
+try {
+  await liyu2RefreshProductList();
+} catch (refreshError) {
+  productMessage.textContent =
+    '⚠️ 商品已新增，但列表更新失敗，請重新整理頁面。';
+}
+
   } catch (error) {
 
     message.textContent =
@@ -3357,12 +3366,40 @@ message.textContent =
 
 detailContent.appendChild(addProductButton);
 
+
 const productMessage = document.createElement('p');
 productMessage.textContent = '正在讀取商品…';
 detailContent.appendChild(productMessage);
 
-try {
-  const idToken = await liyu2GetCurrentIdToken();
+// ========================================
+// LIYU 2.0 TEST｜獨立商品列表容器
+// ========================================
+const productListContainer =
+  document.createElement('div');
+
+productListContainer.id =
+  'liyu2ProductListContainer';
+
+detailContent.appendChild(productListContainer);
+
+// ========================================
+// LIYU 2.0 TEST｜商品列表載入與刷新函式
+// ========================================
+async function liyu2RefreshProductList() {
+
+  if (
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    !productListContainer.isConnected
+  ) {
+    return;
+  }
+
+  productMessage.textContent = '正在讀取商品…';
+  productListContainer.replaceChildren();
+
+  try {
+    const idToken = await liyu2GetCurrentIdToken();
 
   const productResponse = await fetch(window.API_URL, {
     method: 'POST',
@@ -3392,16 +3429,17 @@ try {
   ) {
     throw new Error('商品資料驗證失敗');
   }
+  
+// 避免切換帳號或活動後顯示舊商品資料
+if (
+  !auth.currentUser ||
+  auth.currentUser.uid !== currentUid ||
+  !productListContainer.isConnected
+) {
+  return;
+}
 
-  // 避免切換帳號後顯示上一位使用者的資料
-  if (
-    !auth.currentUser ||
-    auth.currentUser.uid !== currentUid
-  ) {
-    return;
-  }
-
-  const products = productResult.data.products;
+const products = productResult.data.products;
 
   productMessage.textContent =
     '找到 ' + products.length + ' 筆商品';
@@ -3470,15 +3508,16 @@ products.forEach(function(product) {
     card.appendChild(line);
   });
 
-  detailContent.appendChild(card);
+  productListContainer.appendChild(card);
 
 });
 
-  if (productResult.data.hasMore === true) {
-    const notice = document.createElement('p');
-    notice.textContent = '目前僅顯示部分商品';
-    detailContent.appendChild(notice);
-  }
+  
+if (productResult.data.hasMore === true) {
+  const notice = document.createElement('p');
+  notice.textContent = '目前僅顯示部分商品';
+  productListContainer.appendChild(notice);
+}
 
 } catch (productError) {
 
@@ -3488,10 +3527,16 @@ products.forEach(function(product) {
   ) {
     return;
   }
-
+ 
   productMessage.textContent =
     '❌ 商品讀取失敗，請確認 TEST API。';
 }
+
+}
+
+// 首次進入活動時載入商品列表
+await liyu2RefreshProductList();
+
     // ========================================
 // LIYU 2.0 TEST｜顯示代購訂單（唯讀）
 // ========================================
