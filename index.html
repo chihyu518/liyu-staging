@@ -3383,6 +3383,437 @@ productListContainer.id =
 detailContent.appendChild(productListContainer);
 
 // ========================================
+// LIYU 2.0 TEST｜管理員訂單共用商品資料
+// ========================================
+
+let adminOrderProducts = [];
+let adminOrderProductsLoaded = false;
+
+// ========================================
+// LIYU 2.0 TEST｜管理員訂單成員資料
+// ========================================
+
+let adminOrderMembers = [];
+let adminOrderMembersLoaded = false;
+
+async function liyu2LoadAdminOrderMembers() {
+
+  if (
+    verified.isAdmin !== true ||
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    currentUid !== user.uid ||
+    !productListContainer.isConnected
+  ) {
+    return false;
+  }
+
+  adminOrderMembers = [];
+  adminOrderMembersLoaded = false;
+
+  try {
+
+    const idToken =
+      await liyu2GetCurrentIdToken();
+
+    const response = await fetch(window.API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8'
+      },
+      body: JSON.stringify({
+        action: 'liyu2GetTestMemberList',
+        idToken: idToken
+      }),
+      redirect: 'follow'
+    });
+
+    if (!response.ok) {
+      throw new Error('成員 API 連線失敗');
+    }
+
+    const result = await response.json();
+
+    if (
+      result.success !== true ||
+      result.environment !== 'TEST' ||
+      !Array.isArray(result.data?.members)
+    ) {
+      throw new Error('成員資料驗證失敗');
+    }
+
+    // 避免切換帳號或活動後載入舊資料
+    if (
+      !auth.currentUser ||
+      auth.currentUser.uid !== currentUid ||
+      !productListContainer.isConnected
+    ) {
+      return false;
+    }
+
+    const uuidPattern =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    adminOrderMembers =
+      result.data.members.filter(function(member) {
+
+        return (
+          member &&
+          typeof member.id === 'string' &&
+          uuidPattern.test(member.id) &&
+          typeof member.name === 'string' &&
+          member.name.trim() !== '' &&
+          member.canCreateOrder === true &&
+          (
+            (
+              member.memberType === '團員' &&
+              member.accountType === '網站成員' &&
+              member.priceIdentity === '團員價'
+            ) ||
+            (
+              member.memberType === '買家' &&
+              member.accountType === '外部買家' &&
+              member.priceIdentity === '一般買家價'
+            )
+          )
+        );
+      });
+
+    adminOrderMembersLoaded = true;
+
+    return true;
+
+  } catch (memberError) {
+
+    adminOrderMembers = [];
+    adminOrderMembersLoaded = false;
+
+    return false;
+  }
+}
+
+// ========================================
+// LIYU 2.0 TEST｜管理員訂單金額即時計算
+// ========================================
+
+function liyu2UpdateAdminOrderEstimate() {
+
+  const productSelect =
+    detailContent.querySelector(
+      '#liyu2AdminOrderProduct'
+    );
+
+  const buyerSelect =
+    detailContent.querySelector(
+      '#liyu2AdminOrderBuyer'
+    );
+
+  const quantityInput =
+    detailContent.querySelector(
+      '#liyu2AdminOrderQuantity'
+    );
+
+  const identityDisplay =
+    detailContent.querySelector(
+      '#liyu2AdminOrderPriceIdentity'
+    );
+
+  const unitPriceDisplay =
+    detailContent.querySelector(
+      '#liyu2AdminOrderUnitPrice'
+    );
+
+  const totalDisplay =
+    detailContent.querySelector(
+      '#liyu2AdminOrderTotal'
+    );
+
+  if (
+    !productSelect ||
+    !buyerSelect ||
+    !quantityInput ||
+    !identityDisplay ||
+    !unitPriceDisplay ||
+    !totalDisplay
+  ) {
+    return null;
+  }
+
+  // 清除上一筆預估金額
+  identityDisplay.textContent = '—';
+  unitPriceDisplay.textContent = '—';
+  totalDisplay.textContent = '—';
+
+  quantityInput.disabled = true;
+
+  // 確認目前登入身分及活動頁面
+  if (
+    verified.isAdmin !== true ||
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    !productListContainer.isConnected ||
+    !adminOrderProductsLoaded ||
+    !adminOrderMembersLoaded
+  ) {
+    return null;
+  }
+
+  const product = adminOrderProducts.find(
+    item => item.id === productSelect.value
+  );
+
+  const buyer = adminOrderMembers.find(
+    item => item.id === buyerSelect.value
+  );
+
+  if (!product || !buyer) {
+    return null;
+  }
+
+  const priceIdentity = buyer.priceIdentity;
+
+  if (
+    !['團員價', '一般買家價']
+      .includes(priceIdentity)
+  ) {
+    return null;
+  }
+
+  identityDisplay.textContent = priceIdentity;
+
+  const unitPrice =
+    priceIdentity === '團員價'
+      ? product.memberPriceTwd
+      : product.buyerPriceTwd;
+
+  // 驗證成交單價
+  if (
+    !Number.isSafeInteger(unitPrice) ||
+    unitPrice < 0 ||
+    unitPrice > 10000000
+  ) {
+    unitPriceDisplay.textContent = '售價未設定或無效';
+    return null;
+  }
+
+  unitPriceDisplay.textContent =
+    'NT$ ' + unitPrice.toLocaleString('en-US');
+
+  quantityInput.disabled = false;
+
+  const quantity = Number(quantityInput.value);
+
+  // 驗證訂購數量
+  if (
+    !Number.isSafeInteger(quantity) ||
+    quantity < 1 ||
+    quantity > 9999
+  ) {
+    totalDisplay.textContent = '請輸入有效數量';
+    return null;
+  }
+
+  const total = unitPrice * quantity;
+
+  // 驗證預估訂單總額
+  if (
+    !Number.isSafeInteger(total) ||
+    total > 100000000
+  ) {
+    totalDisplay.textContent = '超過訂單金額上限';
+    return null;
+  }
+
+  totalDisplay.textContent =
+    'NT$ ' + total.toLocaleString('en-US');
+
+  return {
+    productId: product.id,
+    buyerId: buyer.id,
+    quantity: quantity,
+    priceIdentity: priceIdentity,
+    unitPriceTwd: unitPrice,
+    totalAmountTwd: total
+  };
+}
+
+// ========================================
+// LIYU 2.0 TEST｜同步訂單買家下拉選單
+// ========================================
+
+function liyu2SyncAdminOrderBuyerOptions() {
+
+  const buyerSelect =
+    detailContent.querySelector(
+      '#liyu2AdminOrderBuyer'
+    );
+
+  if (!buyerSelect) return;
+
+  if (
+    verified.isAdmin !== true ||
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    !productListContainer.isConnected ||
+    !buyerSelect.isConnected
+  ) {
+    buyerSelect.disabled = true;
+    return;
+  }
+
+  const previousBuyerId = buyerSelect.value;
+
+  buyerSelect.replaceChildren();
+
+  const placeholder =
+    document.createElement('option');
+
+  placeholder.value = '';
+
+  placeholder.textContent =
+    !adminOrderMembersLoaded
+      ? '成員資料尚未載入'
+      : adminOrderMembers.length === 0
+        ? '目前沒有符合資格的訂購人'
+        : '請選擇訂購人';
+
+  buyerSelect.appendChild(placeholder);
+
+  const memberGroup =
+    document.createElement('optgroup');
+
+  memberGroup.label = '👥 團員';
+
+  const buyerGroup =
+    document.createElement('optgroup');
+
+  buyerGroup.label = '🛍️ 外部買家';
+
+  adminOrderMembers.forEach(function(member) {
+
+    const option =
+      document.createElement('option');
+
+    option.value = member.id;
+    option.textContent = member.name;
+
+    if (member.priceIdentity === '團員價') {
+      memberGroup.appendChild(option);
+    } else if (
+      member.priceIdentity === '一般買家價'
+    ) {
+      buyerGroup.appendChild(option);
+    }
+  });
+
+  if (memberGroup.children.length > 0) {
+    buyerSelect.appendChild(memberGroup);
+  }
+
+  if (buyerGroup.children.length > 0) {
+    buyerSelect.appendChild(buyerGroup);
+  }
+
+  if (
+    Array.from(buyerSelect.options).some(
+      option => option.value === previousBuyerId
+    )
+  ) {
+    buyerSelect.value = previousBuyerId;
+  }
+
+  buyerSelect.disabled =
+    !adminOrderMembersLoaded ||
+    buyerSelect.options.length <= 1;
+
+  buyerSelect.dispatchEvent(
+    new Event('change')
+  );
+}
+
+// ========================================
+// LIYU 2.0 TEST｜同步訂單商品下拉選單
+// ========================================
+
+function liyu2SyncAdminOrderProductOptions() {
+
+  const productSelect =
+    detailContent.querySelector(
+      '#liyu2AdminOrderProduct'
+    );
+
+  if (!productSelect) return;
+
+  if (
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    !productSelect.isConnected
+  ) {
+    productSelect.disabled = true;
+    return;
+  }
+
+  const previousProductId =
+    productSelect.value;
+
+  productSelect.replaceChildren();
+
+  const placeholder =
+    document.createElement('option');
+
+  placeholder.value = '';
+
+  placeholder.textContent =
+    !adminOrderProductsLoaded
+      ? '正在讀取商品或商品尚未載入'
+      : adminOrderProducts.length === 0
+        ? '目前沒有可選擇的商品'
+        : '請選擇商品';
+
+  productSelect.appendChild(placeholder);
+
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  adminOrderProducts.forEach(function(product) {
+
+    if (
+      !product ||
+      typeof product.id !== 'string' ||
+      !uuidPattern.test(product.id)
+    ) {
+      return;
+    }
+
+    const option =
+      document.createElement('option');
+
+    option.value = product.id;
+
+    option.textContent =
+      product.name || '未命名商品';
+
+    productSelect.appendChild(option);
+  });
+
+  if (
+    Array.from(productSelect.options).some(
+      option => option.value === previousProductId
+    )
+  ) {
+    productSelect.value = previousProductId;
+  }
+
+  productSelect.disabled =
+    !adminOrderProductsLoaded ||
+    productSelect.options.length <= 1;
+
+  productSelect.dispatchEvent(
+    new Event('change')
+  );
+}
+
+// ========================================
 // LIYU 2.0 TEST｜商品列表載入與刷新函式
 // ========================================
 async function liyu2RefreshProductList() {
@@ -3398,6 +3829,11 @@ async function liyu2RefreshProductList() {
   productMessage.textContent = '正在讀取商品…';
   productListContainer.replaceChildren();
 
+// 商品重新讀取時，清除上一份訂單商品資料
+adminOrderProducts = [];
+adminOrderProductsLoaded = false;
+liyu2SyncAdminOrderProductOptions();
+  
   try {
     const idToken = await liyu2GetCurrentIdToken();
 
@@ -3441,6 +3877,11 @@ if (
 
 const products = productResult.data.products;
 
+// 同步管理員新增訂單使用的商品資料
+adminOrderProducts = products.slice();
+adminOrderProductsLoaded = true;
+liyu2SyncAdminOrderProductOptions();
+    
   productMessage.textContent =
     '找到 ' + products.length + ' 筆商品';
 
@@ -3537,6 +3978,228 @@ if (productResult.data.hasMore === true) {
 // 首次進入活動時載入商品列表
 await liyu2RefreshProductList();
 
+// ========================================
+// LIYU 2.0 TEST｜管理員新增訂單表單容器
+// ========================================
+
+const adminOrderFormContainer =
+  document.createElement('div');
+
+adminOrderFormContainer.id =
+  'liyu2AdminOrderFormContainer';
+
+
+// ========================================
+// LIYU 2.0 TEST｜管理員新增訂單顯示權限
+// ========================================
+
+const canCreateAdminOrder =
+  verified.isAdmin === true &&
+  !!currentUid &&
+  currentUid === user.uid &&
+  auth.currentUser?.uid === currentUid &&
+  detail.status === '進行中';
+
+adminOrderFormContainer.hidden =
+  !canCreateAdminOrder;
+
+// 管理員訂單驗證及儲存安全開關
+// 完成前後端串接後才開啟
+const adminOrderValidateEnabled = false;
+const adminOrderSaveEnabled = false;
+
+detailContent.appendChild(
+  adminOrderFormContainer
+);
+
+// ========================================
+// LIYU 2.0 TEST｜管理員新增訂單表單
+// ========================================
+
+adminOrderFormContainer.style.cssText = `
+  background: #f7f9fc;
+  border: 1px solid #dce6ef;
+  border-radius: 16px;
+  padding: 16px;
+  margin: 20px 0;
+`;
+
+adminOrderFormContainer.innerHTML = `
+  <h3 style="margin:0 0 16px;color:#456580;">
+    🧾 管理員新增訂單
+  </h3>
+
+  <div style="display:grid;gap:14px;">
+
+    <label>
+      📦 選擇商品
+      <select id="liyu2AdminOrderProduct"
+        style="width:100%;padding:12px;margin-top:6px;"
+        disabled>
+        <option value="">請選擇商品</option>
+      </select>
+    </label>
+
+    <label>
+      👤 選擇團員／買家
+      <select id="liyu2AdminOrderBuyer"
+        style="width:100%;padding:12px;margin-top:6px;"
+        disabled>
+        <option value="">請選擇訂購人</option>
+      </select>
+    </label>
+
+    <label>
+      🔢 訂購數量
+      <input
+        id="liyu2AdminOrderQuantity"
+        type="number"
+        min="1"
+        max="9999"
+        step="1"
+        value="1"
+        style="width:100%;box-sizing:border-box;padding:12px;margin-top:6px;"
+        disabled
+      >
+    </label>
+
+    <div style="
+      background:#ffffff;
+      border-radius:12px;
+      padding:14px;
+      line-height:2;
+    ">
+      成交價格身分：
+      <span id="liyu2AdminOrderPriceIdentity">—</span>
+      <br>
+
+      成交台幣單價：
+      <span id="liyu2AdminOrderUnitPrice">—</span>
+      <br>
+
+      <strong>
+        預估訂單總額：
+        <span id="liyu2AdminOrderTotal">NT$ —</span>
+      </strong>
+    </div>
+
+    <button
+      id="liyu2AdminOrderValidateButton"
+      type="button"
+      disabled
+    >
+      🔍 驗證訂單
+    </button>
+
+    <button
+      id="liyu2AdminOrderSaveButton"
+      type="button"
+      disabled
+    >
+      💾 儲存訂單
+    </button>
+
+    <p
+      id="liyu2AdminOrderMessage"
+      role="status"
+      style="margin:0;font-size:14px;"
+    >
+      TEST 管理員訂單新增功能尚未開放
+    </p>
+
+  </div>
+`;
+    
+
+// ========================================
+// LIYU 2.0 TEST｜初始化管理員新增訂單表單
+// ========================================
+
+if (canCreateAdminOrder) {
+
+  liyu2SyncAdminOrderProductOptions();
+
+  const adminOrderMessage =
+    adminOrderFormContainer.querySelector(
+      '#liyu2AdminOrderMessage'
+    );
+
+  adminOrderMessage.textContent =
+    '正在讀取團員及外部買家資料…';
+
+// ========================================
+// LIYU 2.0 TEST｜訂單金額即時計算事件
+// ========================================
+
+const adminOrderProductSelect =
+  adminOrderFormContainer.querySelector(
+    '#liyu2AdminOrderProduct'
+  );
+
+const adminOrderBuyerSelect =
+  adminOrderFormContainer.querySelector(
+    '#liyu2AdminOrderBuyer'
+  );
+
+const adminOrderQuantityInput =
+  adminOrderFormContainer.querySelector(
+    '#liyu2AdminOrderQuantity'
+  );
+
+// 商品變更
+adminOrderProductSelect.addEventListener(
+  'change',
+  liyu2UpdateAdminOrderEstimate
+);
+
+// 訂購人變更
+adminOrderBuyerSelect.addEventListener(
+  'change',
+  liyu2UpdateAdminOrderEstimate
+);
+
+// 訂購數量變更
+adminOrderQuantityInput.addEventListener(
+  'input',
+  liyu2UpdateAdminOrderEstimate
+);
+
+// 初始化預估金額
+liyu2UpdateAdminOrderEstimate();
+
+  const membersLoaded =
+    await liyu2LoadAdminOrderMembers();
+
+  if (
+    !auth.currentUser ||
+    auth.currentUser.uid !== currentUid ||
+    !adminOrderFormContainer.isConnected
+  ) {
+    return;
+  }
+
+  liyu2SyncAdminOrderBuyerOptions();
+
+  if (!membersLoaded) {
+
+    adminOrderMessage.textContent =
+      '❌ 訂購人資料讀取失敗，請重新進入活動。';
+
+  } else if (adminOrderMembers.length === 0) {
+
+    adminOrderMessage.textContent =
+      '⚠️ 目前沒有符合訂單資格的團員或買家。';
+
+  } else {
+
+    adminOrderMessage.textContent =
+      '已載入 ' +
+      adminOrderMembers.length +
+      ' 位可訂購成員，訂單儲存功能尚未開放。';
+
+  }
+}
+    
     // ========================================
 // LIYU 2.0 TEST｜顯示代購訂單（唯讀）
 // ========================================
