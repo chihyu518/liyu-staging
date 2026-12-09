@@ -4613,12 +4613,19 @@ adminOrderFormContainer.id =
 // LIYU 2.0 TEST｜管理員新增訂單顯示權限
 // ========================================
 
+
+const normalizedAdminOrderActivityStatus =
+  String(detail.status || '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim();
+
 const canCreateAdminOrder =
   verified.isAdmin === true &&
   !!currentUid &&
   currentUid === user.uid &&
   auth.currentUser?.uid === currentUid &&
-  detail.status === '進行中';
+  normalizedAdminOrderActivityStatus === '進行中';
+
 
 adminOrderFormContainer.hidden =
   !canCreateAdminOrder;
