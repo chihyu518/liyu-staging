@@ -5204,7 +5204,12 @@ const adminOrderQuantityInput =
   );
 
 
+
 async function liyu2HandleAdminOrderSave() {
+
+  // ========================================
+  // 1. 操作權限及狀態檢查
+  // ========================================
 
   if (
     adminOrderSaveEnabled !== true ||
@@ -5214,13 +5219,38 @@ async function liyu2HandleAdminOrderSave() {
     !adminOrderFormContainer.isConnected ||
     !productListContainer.isConnected ||
     adminOrderValidating ||
-    adminOrderSaving ||  
-    adminOrderRecovering ||
-    adminOrderSaveUncertain ||
-    adminOrderPendingRequestId !== null
+    adminOrderSaving ||
+    adminOrderRecovering
   ) {
     return;
   }
+
+  // 已有不確定的寫入結果時，禁止直接重試
+  if (adminOrderSaveUncertain) {
+    liyu2UpdateAdminOrderButtonState();
+    return;
+  }
+
+  // 儲存前重新確認待確認紀錄
+  if (!liyu2RestoreAdminOrderPendingRequest()) {
+
+    liyu2InvalidateAdminOrderValidation();
+    liyu2UpdateAdminOrderButtonState();
+
+    return;
+  }
+
+  if (
+    adminOrderSaveUncertain ||
+    adminOrderPendingRequestId !== null
+  ) {
+    liyu2UpdateAdminOrderButtonState();
+    return;
+  }
+
+  // ========================================
+  // 2. 核對表單與驗證結果
+  // ========================================
 
   const estimate =
     liyu2UpdateAdminOrderEstimate();
@@ -5239,8 +5269,10 @@ async function liyu2HandleAdminOrderSave() {
     validated.unitPriceTwd !== estimate.unitPriceTwd ||
     validated.totalAmountTwd !== estimate.totalAmountTwd
   ) {
+
     liyu2InvalidateAdminOrderValidation();
     liyu2UpdateAdminOrderButtonState();
+
     return;
   }
 
@@ -5250,6 +5282,7 @@ async function liyu2HandleAdminOrderSave() {
     );
 
   const orderData = {
+
     productId: validated.productId,
     buyerId: validated.buyerId,
     quantity: validated.quantity,
@@ -5263,18 +5296,23 @@ async function liyu2HandleAdminOrderSave() {
 
     expectedTotalAmountTwd:
       validated.totalAmountTwd
+
   };
 
-// LIYU 2.0 TEST｜跨分頁鎖定支援檢查
-if (
-  !navigator.locks ||
-  typeof navigator.locks.request !== 'function'
-) {
-  message.textContent =
-    '❌ 此瀏覽器不支援安全儲存鎖定，請使用支援的瀏覽器。';
+  // ========================================
+  // 3. 跨分頁安全鎖定
+  // ========================================
 
-  return;
-}
+  if (
+    !navigator.locks ||
+    typeof navigator.locks.request !== 'function'
+  ) {
+
+    message.textContent =
+      '❌ 此瀏覽器不支援安全儲存鎖定，請使用支援的瀏覽器。';
+
+    return;
+  }
 
   adminOrderSaving = true;
 
@@ -5283,146 +5321,161 @@ if (
   message.textContent =
     '正在儲存訂單，請勿關閉網頁或重複操作…';
 
-let saveConfirmed = false;
-let saveRequestStarted = false;
+  let saveConfirmed = false;
+  let saveRequestStarted = false;
 
-try {
+  try {
 
-  await navigator.locks.request(
-    adminOrderPendingStorageKey,
-    {
-      mode: 'exclusive',
-      ifAvailable: true
-    },
-    async function(lock) {
+    await navigator.locks.request(
+      adminOrderPendingStorageKey,
+      {
+        mode: 'exclusive',
+        ifAvailable: true
+      },
+      async function(lock) {
 
-      if (
-        !adminOrderFormContainer.isConnected ||
-        !productListContainer.isConnected ||
-        auth.currentUser?.uid !== currentUid
-      ) {
-        return;
-      }
+        if (
+          !adminOrderFormContainer.isConnected ||
+          !productListContainer.isConnected ||
+          auth.currentUser?.uid !== currentUid
+        ) {
+          return;
+        }
 
-      if (!lock) {
+        if (!lock) {
+
+          liyu2InvalidateAdminOrderValidation();
+
+          message.textContent =
+            '⚠️ 其他分頁正在處理訂單，請稍後重新驗證。';
+
+          return;
+        }
+
+        // 取得鎖定後再次確認待確認紀錄
+        if (!liyu2RestoreAdminOrderPendingRequest()) {
+          return;
+        }
+
+        // ========================================
+        // 4. 保存待確認請求
+        // ========================================
+
+        const pending =
+          liyu2StoreAdminOrderPendingRequest(
+            orderData
+          );
+
+        adminOrderPendingRequestId =
+          pending.requestId;
+
+        saveRequestStarted = true;
+
+        // ========================================
+        // 5. 送出正式寫入請求
+        // ========================================
+
+        const result =
+          await liyu2SubmitAdminOrder(
+            orderData,
+            false
+          );
+
+        const data =
+          liyu2VerifyAdminOrderResponse(
+            result,
+            orderData,
+            false
+          );
+
+        // 確認成功後才清除待確認紀錄
+        liyu2ClearAdminOrderPendingRequest(
+          orderData.requestId,
+          data
+        );
+
+        saveConfirmed = true;
+
+        if (
+          !adminOrderFormContainer.isConnected ||
+          !productListContainer.isConnected ||
+          auth.currentUser?.uid !== currentUid
+        ) {
+          return;
+        }
+
+        // ========================================
+        // 6. 清空已完成的訂單表單
+        // ========================================
+
+        adminOrderProductSelect.value = '';
+        adminOrderBuyerSelect.value = '';
+        adminOrderQuantityInput.value = '1';
 
         liyu2InvalidateAdminOrderValidation();
 
         message.textContent =
-          '⚠️ 其他分頁正在儲存訂單，請稍後重新驗證。';
+          '✅ 訂單新增成功！成交金額 NT$' +
+          data.totalAmountTwd.toLocaleString('zh-TW');
 
-        return;
+        // ========================================
+        // 7. 自動更新訂單列表
+        // ========================================
+
+        try {
+
+          const refreshed =
+            await liyu2RefreshOrderList();
+
+          if (
+            refreshed !== true &&
+            adminOrderFormContainer.isConnected &&
+            auth.currentUser?.uid === currentUid
+          ) {
+
+            message.textContent =
+              '⚠️ 訂單已新增成功，但列表更新失敗，請重新整理網頁。';
+
+          }
+
+        } catch (refreshError) {
+
+          if (
+            adminOrderFormContainer.isConnected &&
+            auth.currentUser?.uid === currentUid
+          ) {
+
+            message.textContent =
+              '⚠️ 訂單已新增成功，但列表更新異常，請重新整理網頁。';
+
+          }
+
+        }
+
       }
-
-      // 檢查其他分頁是否留下未確認請求
-      if (!liyu2RestoreAdminOrderPendingRequest()) {
-        return;
-      }
-
-      // 先保存請求，再送出正式寫入
-
-    const pending =
-      liyu2StoreAdminOrderPendingRequest(
-        orderData
-      );
-
-adminOrderPendingRequestId =
-  pending.requestId;
-
-// 已保存待確認紀錄，即將進入寫入請求流程
-saveRequestStarted = true;
-
-const result =
-  await liyu2SubmitAdminOrder(
-    orderData,
-    false
-  );
-
-    const data =
-      liyu2VerifyAdminOrderResponse(
-        result,
-        orderData,
-        false
-      );
-
-    liyu2ClearAdminOrderPendingRequest(
-      orderData.requestId,
-      data
     );
-
-    saveConfirmed = true;
-
-    if (
-      !adminOrderFormContainer.isConnected ||
-      !productListContainer.isConnected ||
-      auth.currentUser?.uid !== currentUid
-    ) {
-      return;
-    }
-
-    // 清空已完成的訂單表單
-    adminOrderProductSelect.value = '';
-    adminOrderBuyerSelect.value = '';
-    adminOrderQuantityInput.value = '1';
-
-    liyu2InvalidateAdminOrderValidation();
-
-    message.textContent =
-      '✅ 訂單新增成功！成交金額 NT$' +
-      data.totalAmountTwd.toLocaleString('zh-TW');
-
-// ========================================
-// LIYU 2.0 TEST｜新增訂單成功後自動刷新
-// ========================================
-
-try {
-
-  const refreshed =
-    await liyu2RefreshOrderList();
-
-  if (
-    refreshed !== true &&
-    adminOrderFormContainer.isConnected &&
-    auth.currentUser?.uid === currentUid
-  ) {
-    message.textContent =
-      '⚠️ 訂單已新增成功，但列表更新失敗，請重新整理網頁。';
-  }
-
-} catch (refreshError) {
-
-  if (
-    adminOrderFormContainer.isConnected &&
-    auth.currentUser?.uid === currentUid
-  ) {
-    message.textContent =
-      '⚠️ 訂單已新增成功，但列表更新異常，請重新整理網頁。';
-  }
-
-}
-
-    }
-  );
 
   } catch (error) {
 
+    // ========================================
+    // 8. 儲存失敗及不確定結果保護
+    // ========================================
+
     adminOrderValidatedData = null;
-    
-if (!saveConfirmed) {
 
-  if (saveRequestStarted) {
+    if (!saveConfirmed) {
 
-    // 可能已送出寫入請求，禁止直接重試
-    adminOrderSaveUncertain = true;
+      if (saveRequestStarted) {
 
-  } else {
+        adminOrderSaveUncertain = true;
 
-    // 尚未進入寫入流程，重新確認本機紀錄
-    liyu2RestoreAdminOrderPendingRequest();
+      } else {
 
-  }
+        liyu2RestoreAdminOrderPendingRequest();
 
-}
+      }
+
+    }
 
     if (
       adminOrderFormContainer.isConnected &&
@@ -5430,44 +5483,73 @@ if (!saveConfirmed) {
       auth.currentUser?.uid === currentUid
     ) {
 
-      
-if (saveConfirmed) {
+      if (saveConfirmed) {
 
-  message.textContent =
-    '⚠️ 訂單已新增成功，但畫面更新異常，請重新整理。';
+        message.textContent =
+          '⚠️ 訂單已新增成功，但畫面更新異常，請重新整理。';
 
-} else if (saveRequestStarted) {
+      } else if (saveRequestStarted) {
 
-  message.textContent =
-    '⚠️ 訂單儲存未取得成功確認，請核對 Notion，禁止直接重試。請求 ID：' +
-    orderData.requestId;
+        message.textContent =
+          '⚠️ 訂單儲存未取得成功確認，請核對 Notion，禁止直接重試。請求 ID：' +
+          orderData.requestId;
 
-} else if (
-  adminOrderSaveUncertain ||
-  adminOrderPendingRequestId !== null
-) {
+      } else if (
+        adminOrderSaveUncertain ||
+        adminOrderPendingRequestId !== null
+      ) {
 
-  message.textContent =
-    '⚠️ 存在未確認請求或本機紀錄異常，暫停新增訂單，請先完成核對。';
+        message.textContent =
+          '⚠️ 存在未確認請求或本機紀錄異常，暫停新增訂單，請先完成核對。';
 
-} else {
+      } else {
 
-  message.textContent =
-    '❌ 訂單尚未送出，請重新驗證後再儲存。';
+        message.textContent =
+          '❌ 訂單尚未送出，請重新驗證後再儲存。';
 
-}
+      }
 
     }
 
   } finally {
 
+    // ========================================
+    // 9. 操作結束後同步訂單狀態
+    // ========================================
+
     adminOrderSaving = false;
 
-    liyu2UpdateAdminOrderButtonState();
+    if (
+      adminOrderFormContainer.isConnected &&
+      productListContainer.isConnected &&
+      auth.currentUser?.uid === currentUid
+    ) {
+
+      // 寫入結果不確定時，不得自動解除鎖定
+      if (saveRequestStarted && !saveConfirmed) {
+
+        adminOrderSaveUncertain = true;
+        adminOrderValidatedData = null;
+
+      } else {
+
+        // 同步操作期間其他分頁的待確認狀態
+        if (!liyu2RestoreAdminOrderPendingRequest()) {
+
+          liyu2InvalidateAdminOrderValidation();
+
+        }
+
+      }
+
+      liyu2UpdateAdminOrderButtonState();
+
+    }
 
   }
 
 }
+
 
 async function liyu2HandleAdminOrderValidate() {
 
@@ -5480,7 +5562,22 @@ async function liyu2HandleAdminOrderValidate() {
     !productListContainer.isConnected ||
     adminOrderValidating ||
     adminOrderSaving ||
-    adminOrderRecovering ||
+    adminOrderRecovering
+  ) {
+    return;
+  }
+
+  // 驗證前重新確認待確認訂單狀態
+  if (!liyu2RestoreAdminOrderPendingRequest()) {
+
+    liyu2InvalidateAdminOrderValidation();
+
+    liyu2UpdateAdminOrderButtonState();
+
+    return;
+  }
+
+  if (
     adminOrderSaveUncertain ||
     adminOrderPendingRequestId !== null
   ) {
@@ -5541,8 +5638,10 @@ async function liyu2HandleAdminOrderValidate() {
     }
 
     if (revision !== adminOrderFormRevision) {
+
       message.textContent =
         '訂單資料已變更，請重新驗證。';
+
       return;
     }
 
@@ -5551,8 +5650,10 @@ async function liyu2HandleAdminOrderValidate() {
       data.unitPriceTwd !== estimate.unitPriceTwd ||
       data.totalAmountTwd !== estimate.totalAmountTwd
     ) {
+
       message.textContent =
         '⚠️ 商品價格或價格身分已變更，請重新載入活動資料後再驗證。';
+
       return;
     }
 
@@ -5575,15 +5676,32 @@ async function liyu2HandleAdminOrderValidate() {
       productListContainer.isConnected &&
       auth.currentUser?.uid === currentUid
     ) {
+
       message.textContent =
         '❌ 訂單驗證失敗，請確認資料後重新驗證。';
+
     }
 
   } finally {
 
     adminOrderValidating = false;
 
-    liyu2UpdateAdminOrderButtonState();
+    // 驗證結束後同步跨分頁訂單狀態
+    if (
+      adminOrderFormContainer.isConnected &&
+      productListContainer.isConnected &&
+      auth.currentUser?.uid === currentUid
+    ) {
+
+      if (!liyu2RestoreAdminOrderPendingRequest()) {
+
+        liyu2InvalidateAdminOrderValidation();
+
+      }
+
+      liyu2UpdateAdminOrderButtonState();
+
+    }
 
   }
 
@@ -5708,6 +5826,7 @@ liyu2UpdateAdminOrderRecoveryPanel();
 // LIYU 2.0 TEST｜訂單表單資料變更事件
 // ========================================
 
+
 liyu2SyncAdminOrderFormAfterRecovery = function(
   recoveryConfirmed = false
 ) {
@@ -5723,9 +5842,9 @@ liyu2SyncAdminOrderFormAfterRecovery = function(
   // 僅在訂單已確認恢復成功時清空表單
   if (recoveryConfirmed === true) {
 
-    productSelect.value = '';
-    buyerSelect.value = '';
-    quantityInput.value = '1';
+    adminOrderProductSelect.value = '';
+    adminOrderBuyerSelect.value = '';
+    adminOrderQuantityInput.value = '1';
 
   }
 
@@ -5737,7 +5856,9 @@ liyu2SyncAdminOrderFormAfterRecovery = function(
 
   // 更新表單及按鈕狀態
   liyu2UpdateAdminOrderButtonState();
+
 };
+
 
 function liyu2HandleAdminOrderFormChange() {
 
